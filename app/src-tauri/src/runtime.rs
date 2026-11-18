@@ -31,9 +31,13 @@ const FLATPAK_APP: &str = "io.mrarm.mcpelauncher";
 
 /// One of the runtime's programs, like mcpelauncher-client, ready for its arguments.
 /// On Linux it runs inside the Flatpak, which sees only the folders listed in reach
+/// The copy of the runtime named for the version being started, once brand made it
+static LAUNCH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
 pub fn command(name: &str, reach: &[&Path]) -> Option<Command> {
     if cfg!(target_os = "macos") {
-        let path = bundle()?.join("Contents/MacOS").join(name);
+        let launch = LAUNCH.lock().ok().and_then(|l| l.clone()).filter(|b| b.exists());
+        let path = launch.or_else(bundle)?.join("Contents/MacOS").join(name);
         return path.exists().then(|| Command::new(path));
     }
     let mut cmd = flatpak();
@@ -113,13 +117,24 @@ pub fn brand(game: &Path, version: &str) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    let Some(bundle) = bundle() else { return };
+    let Some(base) = bundle() else { return };
+    // the Dock names an app after its folder, so each version starts from its own copy,
+    // "Minecraft 1.21.114.1.app": an APFS clone, which takes no space, made again when the runtime changes
+    let Some(bundle) = base.parent().map(|dir| dir.join(format!("Minecraft {version}.app"))) else { return };
+    let exe = |b: &Path| std::fs::metadata(b.join("Contents/MacOS/mcpelauncher-client")).and_then(|m| m.modified()).ok();
+    if exe(&bundle).is_none() || exe(&bundle) < exe(&base) {
+        let _ = std::fs::remove_dir_all(&bundle);
+        if run("/bin/cp", &["-cR".as_ref(), base.as_os_str(), bundle.as_os_str()]).is_err() {
+            return;
+        }
+    }
+    *LAUNCH.lock().unwrap() = Some(bundle.clone());
     let plist = bundle.join("Contents/Info.plist");
     let name = format!("Minecraft {version}");
     for key in ["CFBundleName", "CFBundleGetInfoString"] {
         let _ = run("/usr/bin/plutil", &["-replace".as_ref(), key.as_ref(), "-string".as_ref(), name.as_ref(), plist.as_os_str()]);
     }
-    let Some(dir) = bundle.parent() else { return };
+    let Some(dir) = base.parent() else { return };
     let pack = game.join("assets/assets/resource_packs/vanilla/pack_icon.png");
     let icns = dir.join(format!("icon-{version}.icns"));
     if !icns.exists() && pack.exists() {
@@ -141,6 +156,10 @@ pub fn brand(game: &Path, version: &str) {
     if icns.exists() {
         let _ = std::fs::copy(&icns, bundle.join("Contents/Resources/minecraft.icns"));
     }
+    // the Dock takes the name and icon from Launch Services' record of the app, not the files,
+    // so the app is registered again with what changed
+    let _ = run("/usr/bin/touch", &[bundle.as_os_str()]);
+    let _ = run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", &["-f".as_ref(), bundle.as_os_str()]);
 }
 
 /// Makes sure the runtime is there, downloading it on first use
