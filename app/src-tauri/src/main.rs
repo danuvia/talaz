@@ -263,11 +263,16 @@ fn script_header(text: &str) -> Option<(String, String, String, bool, bool)> {
     (!id.is_empty()).then(|| (id.clone(), if name.is_empty() { id } else { name }, note, on, settings))
 }
 
-/// The player's Lua mods: (file, header)
+/// Whether an added mod's file is turned off: "x.lua.off", which the loader never reads, like Fabric's .disabled
+fn is_off(file: &std::path::Path) -> bool {
+    file.extension().is_some_and(|x| x == "off")
+}
+
+/// The player's Lua mods, on (.lua) and off (.lua.off): (file, header)
 fn user_scripts() -> Vec<(PathBuf, (String, String, String, bool, bool))> {
     let Some(dir) = scripts_dir() else { return Vec::new() };
     let mut out: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "lua"))
+        .filter(|p| p.to_string_lossy().ends_with(".lua") || p.to_string_lossy().ends_with(".lua.off"))
         .filter_map(|p| Some((p.clone(), script_header(&std::fs::read_to_string(&p).ok()?)?)))
         .collect();
     out.sort();
@@ -323,8 +328,8 @@ fn all_mods(settings: &str) -> Vec<Mod> {
             user: false,
         })
         .collect();
-    list.extend(user.into_iter().map(|(_, (id, name, note, on, has))| Mod {
-        on: ini_get(settings, &format!("{id}.enabled")).map_or(on, |v| v != 0.0),
+    list.extend(user.into_iter().map(|(file, (id, name, note, _, has))| Mod {
+        on: !is_off(&file),
         id, name, note, lua: true, settings: has, user: true,
     }));
     list
@@ -398,7 +403,17 @@ fn mod_problems() -> Vec<Problem> {
 // ponytail: a running game writes its own settings back over this. Tell the mod instead once the two can talk
 #[tauri::command]
 fn set_mod(id: String, on: bool) -> Result<(), String> {
-    if !mods_def().iter().any(|m| m.id == id) && !user_scripts().iter().any(|(_, h)| h.0 == id) {
+    // an added mod is turned off by renaming its file, so the loader doesn't see it at all
+    if let Some((file, _)) = user_scripts().into_iter().find(|(_, h)| h.0 == id) {
+        let name = file.to_string_lossy().to_string();
+        let to = match (on, is_off(&file)) {
+            (true, true) => name.trim_end_matches(".off").to_string(),
+            (false, false) => format!("{name}.off"),
+            _ => return Ok(()),
+        };
+        return std::fs::rename(&file, to).map_err(|e| e.to_string());
+    }
+    if !mods_def().iter().any(|m| m.id == id) {
         return Err("No such mod".into());
     }
     save(&format!("{id}.enabled"), on as u8 as f32)
@@ -418,6 +433,8 @@ fn add_mod_file(path: String) -> Result<String, String> {
     }
     let dir = scripts_dir().ok_or("No home folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // a new copy replaces an old one, on or off
+    let _ = std::fs::remove_file(dir.join(format!("{id}.lua.off")));
     std::fs::write(dir.join(format!("{id}.lua")), text).map_err(|e| e.to_string())?;
     Ok(name)
 }
