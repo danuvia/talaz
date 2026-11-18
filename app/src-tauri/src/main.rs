@@ -1041,10 +1041,22 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway:
         let problems: Vec<String> = std::fs::read_to_string(&crash_file).unwrap_or_default().lines().map(str::to_string).collect();
         let _ = std::fs::remove_file(&crash_file);
         if status.is_some_and(|c| c != 0) || !problems.is_empty() {
-            let text = tail_of.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            let text = tail_of.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
             let lines: Vec<&str> = text.lines().collect();
             let tail = lines[lines.len().saturating_sub(14)..].join("\n");
-            let _ = app.emit("crash", serde_json::json!({ "code": status, "seconds": begun.elapsed().as_secs(), "problems": problems, "tail": tail }));
+            // a crash report beside the logs, which the Logs page lists under Crash reports
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let report = format!(
+                "Talaz crash report\nExit status: {}\nRan for: {}s\n{}\n\n--- Game log ---\n{text}",
+                status.map_or("none".into(), |c| c.to_string()),
+                begun.elapsed().as_secs(),
+                if problems.is_empty() { String::new() } else { format!("Mods missing a dependency:\n{}", problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")) }
+            );
+            let name = format!("crash-{stamp}.log");
+            if let Some(dir) = tail_of.as_ref().and_then(|p| p.parent()) {
+                let _ = std::fs::write(dir.join(&name), report);
+            }
+            let _ = app.emit("crash", serde_json::json!({ "code": status, "seconds": begun.elapsed().as_secs(), "problems": problems, "tail": tail, "report": name }));
         }
         instances::record(&instance, started);
         RUNNING.store(false, Ordering::SeqCst);

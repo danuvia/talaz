@@ -1188,10 +1188,17 @@ async function drawWorlds() {
 let logFile = null, logText = '', logFiles = [], appVersion = '';
 window.__TAURI__.app?.getVersion?.().then((v) => (appVersion = v), () => {});
 const logName = (f) => f.name === 'latest.log' ? (state.running ? 'Running game' : 'Last game') : new Date(f.modified * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+const isCrash = (f) => f.name.startsWith('crash-');
+// the picker splits the files into the games' logs and the crash reports the launcher wrote
+function logGroups() {
+  const group = (label, list) => { const g = document.createElement('optgroup'); g.label = label; g.append(...list.map((f) => new Option(logName(f), f.name, false, f.name === logFile))); return g; };
+  const games = logFiles.filter((f) => !isCrash(f)), crashes = logFiles.filter(isCrash);
+  return [games.length && group('Game logs', games), crashes.length && group('Crash reports', crashes)].filter(Boolean);
+}
 async function drawLogs() {
   logFiles = await invoke('logs').catch(() => []);
   if (!logFiles.some((f) => f.name === logFile)) logFile = logFiles[0]?.name ?? null;
-  $('lf-file').replaceChildren(...logFiles.map((f) => new Option(logName(f), f.name, false, f.name === logFile)));
+  $('lf-file').replaceChildren(...logGroups());
   $('lf-file').disabled = !logFiles.length;
   for (const b of ['lf-open', 'lf-delete', 'lf-copy', 'lf-upload']) $(b).disabled = !logFile;
   const f = logFiles.find((x) => x.name === logFile);
@@ -1575,7 +1582,9 @@ listen('game', ({ payload }) => {
 });
 // Like a Fabric crash in other launchers: what stopped, how long it ran, the mods involved
 // with a way to fix them, the end of the log, and where to go next
+let lastCrash = null;
 listen('crash', async ({ payload: c }) => {
+  lastCrash = c.report;
   const inst = current();
   const mins = Math.floor(c.seconds / 60), secs = c.seconds % 60;
   const problems = c.problems.length ? await invoke('mod_problems').catch(() => []) : [];
@@ -1609,7 +1618,7 @@ listen('crash', async ({ payload: c }) => {
 });
 $('c-close').onclick = () => ($('crash').hidden = true);
 $('c-open').onclick = () => invoke('open_scripts_folder').catch((err) => say(String(err)));
-$('c-logs').onclick = () => { $('crash').hidden = true; openInstance(current().id, 'logs'); };
+$('c-logs').onclick = () => { $('crash').hidden = true; if (lastCrash) logFile = lastCrash; openInstance(current().id, 'logs'); };
 $('c-upload').onclick = async () => {
   try { const url = await invoke('upload_log', { name: 'latest.log' }); await navigator.clipboard.writeText(url); say('Log link copied'); } catch (err) { say(String(err)); }
 };
