@@ -240,10 +240,23 @@ struct Mod {
     user: bool,
 }
 
-/// The Lua mods the player added: the scripts folder beside the library, which the loader
-/// reads after its own and lets replace a built-in one of the same file name
+/// The Lua mods the player added: the selected instance's mods folder, which the loader
+/// reads after its own and lets replace a built-in one of the same file name. Mods added
+/// before instances had their own folder were beside the library; they move into the first
+/// instance that looks
 fn scripts_dir() -> Option<PathBuf> {
-    Some(mods_dir()?.join("scripts"))
+    let dir = instances::folder(&instances::selected().id)?.join("mods");
+    let old = mods_dir()?.join("scripts");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        for file in std::fs::read_dir(&old).into_iter().flatten().flatten().map(|e| e.path()) {
+            let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if name.ends_with(".lua") || name.ends_with(".lua.off") {
+                let _ = std::fs::rename(&file, dir.join(&name));
+            }
+        }
+    }
+    Some(dir)
 }
 
 /// A Lua mod's header: (id, name, note, on at first, has settings), when it has an id
@@ -825,9 +838,10 @@ fn open_game_folder() -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn play(app: tauri::AppHandle, version: String, width: u32, height: u32) -> Result<(), String> {
-    // the page shows these first; a game started anyway would fail its mods
-    if let Some(p) = mod_problems().first() {
+fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway: Option<bool>) -> Result<(), String> {
+    // the page shows these first; started anyway, the mods missing something just don't load
+    let anyway = anyway.unwrap_or(false);
+    if let Some(p) = mod_problems().first().filter(|_| !anyway) {
         return Err(format!("{} needs {}, which is {}", p.name, p.needs_name.as_deref().unwrap_or(&p.needs), if p.missing { "not installed" } else { "off" }));
     }
     #[cfg(windows)]
@@ -842,10 +856,21 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32) -> Resu
     // the shader packs that are on, for the mod's material loader; none for a vanilla game
     let _ = std::fs::write(mods.join("shaders.txt"), if vanilla { String::new() } else { packs::shader_folders().join("\n") });
     let data = game_dir();
-    let reach: Vec<&std::path::Path> = [Some(game.as_path()), data.as_deref(), Some(mods.as_path())].into_iter().flatten().collect();
+    let scripts = scripts_dir();
+    if let Some(dir) = &scripts {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let reach: Vec<&std::path::Path> = [Some(game.as_path()), data.as_deref(), Some(mods.as_path()), scripts.as_deref()].into_iter().flatten().collect();
     let mut cmd = runtime::command("mcpelauncher-client", &reach).ok_or("The game runtime is missing")?;
     // without this the Xbox sign-in offers a passkey prompt that never opens
     cmd.env("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-blink-features=WebAuth");
+    if let Some(dir) = &scripts {
+        cmd.env("TALAZ_MODS", dir);
+    }
+    // the player already chose to start with mods missing something, so the game doesn't ask again
+    if anyway {
+        cmd.env("TALAZ_IGNORE_DEPS", "1");
+    }
     // on Linux the graphics driver holds vsync on whatever the game asks, so when the game's
     // own setting has it off the drivers are told too: Mesa's and NVIDIA's switches
     let vsync_off = data.as_ref().and_then(|dir| std::fs::read_to_string(dir.join("games/com.mojang/minecraftpe/options.txt")).ok())

@@ -536,7 +536,7 @@ talaz
 </div>
 
 <div class="panel" id="tab-mods">
-<div class="logbar stick mbar"><div class="chips" id="md-cat"><button class="on" data-cat="">All</button><button data-cat="HUD">HUD</button><button data-cat="Visual">Visual</button><button data-cat="Gameplay">Gameplay</button><button data-cat="Performance">Performance</button><button data-cat="lua">Lua</button><button data-cat="builtin">Built in</button></div><span class="grow"></span><select id="md-show" aria-label="Show"><option value="all">All mods</option><option value="on">On only</option><option value="off">Off only</option></select><input id="find" type="search" placeholder="Search..." aria-label="Search mods"><button class="btn" id="mod-add">Add mod</button></div>
+<div class="logbar stick mbar"><div class="chips" id="md-cat"><button class="on" data-cat="">All</button><button data-cat="HUD">HUD</button><button data-cat="Visual">Visual</button><button data-cat="Gameplay">Gameplay</button><button data-cat="Performance">Performance</button><button data-cat="lua">Lua</button><button data-cat="builtin">Built in</button></div><span class="grow"></span><select id="md-show" aria-label="Show"><option value="all">All mods</option><option value="on">On only</option><option value="off">Off only</option></select><input id="find" type="search" placeholder="Search..." aria-label="Search mods"><button class="btn" id="mod-folder">Open mods folder</button><button class="btn" id="mod-add">Add mod</button></div>
 <div id="mmenu" role="menu" hidden></div>
 <p class="hint" id="mods-hint"></p>
 <div class="mcards" id="mod-list"></div>
@@ -631,7 +631,7 @@ talaz
 <div class="pcard">
 <button class="back dclose" id="p-close" aria-label="Close"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button>
 <h3>Some mods can't start</h3>
-<p>Minecraft won't start until each of these has what it needs. Possible fixes are under each one.</p>
+<p>These mods won't load until they have what they need. Possible fixes are under each one, or start anyway without them.</p>
 <div id="p-list"></div>
 </div>
 </section>
@@ -1569,7 +1569,7 @@ async function showProblems(list) {
     row.innerHTML = `<strong></strong><small></small><div class="fixes"></div>`;
     row.querySelector('strong').textContent = `${p.name} needs ${need}`;
     row.querySelector('small').textContent = p.missing
-      ? `${need} isn't installed. Add its .lua file to the scripts folder, or turn ${p.name} off.`
+      ? `${need} isn't installed. Add its .lua file to the mods folder, or turn ${p.name} off.`
       : `${need} is installed but turned off. Turn it on, or turn ${p.name} off.`;
     const fixes = row.querySelector('.fixes');
     const fix = (label, solid, act) => {
@@ -1586,18 +1586,27 @@ async function showProblems(list) {
       };
       fixes.append(b);
     };
-    if (p.missing) fix('Open the scripts folder', true, () => invoke('open_scripts_folder'));
+    if (p.missing) fix('Open the mods folder', true, () => invoke('open_scripts_folder'));
     else fix(`Turn on ${need}`, true, () => invoke('set_mod', { id: p.needs, on: true }));
     fix(`Turn off ${p.name}`, false, () => invoke('set_mod', { id: p.id, on: false }));
     box.append(row);
   }
+  const go = document.createElement('div');
+  go.className = 'fixes';
+  const anyway = document.createElement('button');
+  anyway.className = 'btn';
+  anyway.textContent = 'Continue anyway';
+  anyway.onclick = () => { $('problems').hidden = true; play(true); };
+  go.append(anyway);
+  box.append(go);
   $('problems').hidden = false;
 }
+$('mod-folder').onclick = () => invoke('open_scripts_folder').catch((err) => say(String(err)));
 $('p-close').onclick = () => ($('problems').hidden = true);
 
-async function play() {
+async function play(anyway = false) {
   if (state.running) return invoke('stop_game').catch((err) => say(String(err)));
-  const problems = await invoke('mod_problems').catch(() => []);
+  const problems = anyway ? [] : await invoke('mod_problems').catch(() => []);
   if (problems.length) return showProblems(problems);
   const inst = current(), version = versionOf(inst);
   if (!version && state.windows) return setup(3, ($('setup').hidden = false));
@@ -1605,10 +1614,10 @@ async function play() {
   const [width, height] = inst?.width ? [inst.width, inst.height] : $('size').value.split('x').map(Number);
   working(true);
   say('Starting Minecraft', null);
-  try { await invoke('play', { version, width, height }); say('Minecraft is starting'); openInstance(inst.id, 'live'); } catch (err) { say(String(err)); }
+  try { await invoke('play', { version, width, height, anyway }); say('Minecraft is starting'); openInstance(inst.id, 'live'); } catch (err) { say(String(err)); }
   setTimeout(() => working(false), 3000);
 }
-$('play').onclick = $('inst-play').onclick = play;
+$('play').onclick = $('inst-play').onclick = () => play();
 
 document.fonts.ready.then(() => show('home'));
 const ready = refresh().then(() => {
