@@ -412,8 +412,16 @@ fn all_mods(settings: &str) -> Vec<Mod> {
 }
 
 /// The mods a mod can't run without, from its "--@ depends a b" lines
+/// "--@ depends id|Name" names one mod; "--@ depends a b" lists ids
 fn depends_in(header: &str) -> Vec<String> {
-    header.lines().filter_map(|l| l.strip_prefix("--@ depends ")).flat_map(|rest| rest.split_whitespace().map(str::to_string)).collect()
+    named_depends_in(header).into_iter().map(|(id, _)| id).collect()
+}
+
+fn named_depends_in(header: &str) -> Vec<(String, Option<String>)> {
+    header.lines().filter_map(|l| l.strip_prefix("--@ depends ")).flat_map(|rest| match rest.split_once('|') {
+        Some((id, name)) => vec![(id.trim().to_string(), Some(name.trim().to_string()))],
+        None => rest.split_whitespace().map(|id| (id.to_string(), None)).collect(),
+    }).collect()
 }
 
 /// What each mod depends on: the built-in ones from their gathered headers, the added ones from their files
@@ -472,7 +480,13 @@ fn mod_problems() -> Vec<Problem> {
         return Vec::new();
     }
     let settings = profile_file().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
-    problems_in(&all_mods(&settings), &dependencies())
+    let mut found = problems_in(&all_mods(&settings), &dependencies());
+    // a missing mod has no card to take a name from, so the name the depending mod gave it
+    let headers: String = SCRIPTS.to_string() + &user_scripts().iter().filter_map(|(f, _)| std::fs::read_to_string(f).ok()).collect::<String>();
+    for p in found.iter_mut().filter(|p| p.needs_name.is_none()) {
+        p.needs_name = named_depends_in(&headers).into_iter().find(|(id, n)| *id == p.needs && n.is_some()).and_then(|(_, n)| n);
+    }
+    found
 }
 
 /// Turns a mod on or off for the next start of the game
