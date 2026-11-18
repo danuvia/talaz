@@ -271,6 +271,15 @@ h1 { font-size: 84px; line-height: 1; letter-spacing: -4px; margin: 10px 0 30px 
 .problem strong { display: block; font-weight: 400; font-size: 15px; }
 .problem small { display: block; color: var(--muted); font-size: 12.5px; margin: 4px 0 12px; line-height: 1.45; }
 .problem .fixes { display: flex; gap: 8px; flex-wrap: wrap; }
+#crash .pcard { width: min(680px, 92vw); }
+#c-mods h4 { margin: 0 0 10px; color: #e5735f; font-weight: 400; font-size: 14px; }
+#c-mods .row { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+#c-mods .row span { flex: 1; }
+#c-mods .row small { color: var(--muted); font-size: 12.5px; }
+#c-mods:empty { display: none; }
+#c-mods { border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; margin-bottom: 12px; }
+#c-log { margin: 0 0 16px; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; font: 12px/1.55 ui-monospace, Menlo, monospace; color: var(--muted); white-space: pre; }
+.c-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .dcard { position: relative; display: flex; flex-direction: column; width: min(860px, 92vw); height: min(640px, 88vh); border: 1px solid var(--line); border-radius: 28px; background: var(--ink); overflow: hidden; }
 .dclose { position: absolute; top: 18px; right: 18px; z-index: 1; font-size: 14px; }
 .dhead { display: flex; align-items: center; gap: 18px; padding: 26px 76px 18px 28px; border-bottom: 1px solid var(--line); }
@@ -633,6 +642,16 @@ talaz
 <h3>Some mods can't start</h3>
 <p>These mods won't load until they have what they need. Possible fixes are under each one, or start anyway without them.</p>
 <div id="p-list"></div>
+</div>
+</section>
+
+<section id="crash" class="overlay" hidden aria-label="Minecraft crashed">
+<div class="pcard">
+<h3 id="c-title"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true" style="color:#e5735f;vertical-align:-3px;margin-right:8px"><path d="M10 3 2.5 16.5h15zM10 8v4m0 2.3v.2"/></svg><span></span></h3>
+<p id="c-meta"></p>
+<div id="c-mods"></div>
+<pre id="c-log"></pre>
+<div class="fixes c-actions"><button class="btn" id="c-upload">Upload to mclo.gs</button><button class="btn" id="c-logs">View logs</button><button class="btn" id="c-open">Open mods</button><button class="btn" id="c-close">Close</button></div>
 </div>
 </section>
 
@@ -1554,6 +1573,46 @@ listen('game', ({ payload }) => {
   draw();
   if (!payload) { say('Minecraft closed'); refresh(); }
 });
+// Like a Fabric crash in other launchers: what stopped, how long it ran, the mods involved
+// with a way to fix them, the end of the log, and where to go next
+listen('crash', async ({ payload: c }) => {
+  const inst = current();
+  const mins = Math.floor(c.seconds / 60), secs = c.seconds % 60;
+  const problems = c.problems.length ? await invoke('mod_problems').catch(() => []) : [];
+  const first = problems[0];
+  $('c-title').querySelector('span').textContent = first ? `${first.name} needs ${first.needs_name || first.needs}` : 'Minecraft crashed';
+  $('c-meta').textContent = [inst?.name, versionOf(inst), c.code != null ? `exit status: ${c.code}` : null, `after ${mins ? `${mins}m ` : ''}${secs}s`].filter(Boolean).join(' · ');
+  const box = $('c-mods');
+  box.innerHTML = '';
+  if (problems.length) {
+    const h = document.createElement('h4');
+    h.textContent = 'Mods involved';
+    box.append(h);
+    for (const p of problems) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = '<span></span><small></small>';
+      row.querySelector('span').textContent = p.name;
+      row.querySelector('small').textContent = `Needs ${p.needs_name || p.needs}, which is ${p.missing ? 'not installed' : 'turned off'}`;
+      if (!p.missing) {
+        const b = document.createElement('button');
+        b.className = 'btn';
+        b.textContent = `Enable ${p.needs_name || p.needs}`;
+        b.onclick = async () => { try { await invoke('set_mod', { id: p.needs, on: true }); b.disabled = true; b.textContent = 'Enabled'; refresh(); } catch (err) { say(String(err)); } };
+        row.append(b);
+      }
+      box.append(row);
+    }
+  }
+  $('c-log').textContent = c.tail;
+  $('crash').hidden = false;
+});
+$('c-close').onclick = () => ($('crash').hidden = true);
+$('c-open').onclick = () => invoke('open_scripts_folder').catch((err) => say(String(err)));
+$('c-logs').onclick = () => { $('crash').hidden = true; openInstance(current().id, 'logs'); };
+$('c-upload').onclick = async () => {
+  try { const url = await invoke('upload_log', { name: 'latest.log' }); await navigator.clipboard.writeText(url); say('Log link copied'); } catch (err) { say(String(err)); }
+};
 $('log-find').oninput = logRedraw;
 $('log-copy').onclick = () => navigator.clipboard.writeText(logLines.filter(logMatch).map((e) => (e.n > 1 ? `${e.text} ×${e.n}` : e.text)).join('\n')).then(() => say('Log copied'), (err) => say(String(err)));
 

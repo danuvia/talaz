@@ -165,6 +165,11 @@ fn place_builtins(dir: &std::path::Path) {
             let _ = std::fs::write(&target, text);
         }
     }
+    // files an older Talaz wrote that are gone now, like the bundle's parts before they shared a file
+    for old in seen.lines().filter(|l| !l.is_empty() && !BUILTINS.iter().any(|(n, _)| n == l)) {
+        let _ = std::fs::remove_file(dir.join(old));
+        let _ = std::fs::remove_file(dir.join(format!("{old}.off")));
+    }
     let names: String = BUILTINS.iter().map(|(n, _)| format!("{n}\n")).collect();
     if seen != names {
         let _ = std::fs::write(seen_file, names);
@@ -961,7 +966,7 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway:
         cmd.arg("-dd").arg(data).arg("-ww").arg(width.clamp(640, 7680).to_string()).arg("-wh").arg(height.clamp(360, 4320).to_string());
     }
     if !vanilla {
-        cmd.arg("-m").arg(mods);
+        cmd.arg("-m").arg(&mods);
     }
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Minecraft is already running".into());
@@ -992,7 +997,7 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway:
     let (instance, started) = (instances::selected().id, instances::start_time());
     // the page follows the file while the game runs, in batches since the game can print
     // thousands of lines a second
-    if let Some(path) = log {
+    if let Some(path) = log.clone() {
         let log_app = app.clone();
         std::thread::spawn(move || {
             let Ok(file) = std::fs::File::open(path) else { return };
@@ -1012,8 +1017,21 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway:
             }
         });
     }
+    let crash_file = mods.join("crash.txt");
+    let _ = std::fs::remove_file(&crash_file);
+    let begun = std::time::Instant::now();
+    let tail_of = log.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        let status = child.wait().ok().and_then(|s| s.code());
+        // a game that stopped on its own with an error, or that the loader stopped, gets the crash screen
+        let problems: Vec<String> = std::fs::read_to_string(&crash_file).unwrap_or_default().lines().map(str::to_string).collect();
+        let _ = std::fs::remove_file(&crash_file);
+        if status.is_some_and(|c| c != 0) || !problems.is_empty() {
+            let text = tail_of.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines[lines.len().saturating_sub(14)..].join("\n");
+            let _ = app.emit("crash", serde_json::json!({ "code": status, "seconds": begun.elapsed().as_secs(), "problems": problems, "tail": tail }));
+        }
         instances::record(&instance, started);
         RUNNING.store(false, Ordering::SeqCst);
         let _ = app.emit("game", false);
