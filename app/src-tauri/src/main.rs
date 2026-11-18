@@ -342,6 +342,15 @@ fn dependencies() -> Vec<(String, Vec<String>)> {
         if let Some(id) = block.lines().find_map(|l| l.strip_prefix("--@ id ")) {
             out.push((id.trim().to_string(), depends_in(block)));
         }
+        // a bundle needs what its parts need, since it's the card the player turns on
+        if let Some(bundle) = block.lines().find_map(|l| l.strip_prefix("--@ part ")) {
+            let bundle = bundle.trim().to_string();
+            let needs = depends_in(block);
+            match out.iter_mut().find(|(id, _)| *id == bundle) {
+                Some((_, have)) => have.extend(needs.into_iter().filter(|n| !have.contains(n)).collect::<Vec<_>>()),
+                None => out.push((bundle, needs)),
+            }
+        }
     }
     for (file, header) in user_scripts() {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -1007,6 +1016,8 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert!(!found[0].missing && found[0].needs_name.as_deref() == Some("B") && found[1].missing && found[1].needs == "c");
         assert!(super::problems_in(&[m("a", false)], &deps).is_empty());
+        // Bedrock Essentials needs daConfig, from its parts' headers
+        assert!(super::dependencies().iter().any(|(id, needs)| id == "essentials" && needs.iter().any(|n| n == "daconfig")));
     }
 
     #[test]
