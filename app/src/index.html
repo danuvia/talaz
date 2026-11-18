@@ -264,6 +264,13 @@ h1 { font-size: 84px; line-height: 1; letter-spacing: -4px; margin: 10px 0 30px 
 .card .banner { display: block; width: 100%; height: 110px; object-fit: cover; background: #131518; }
 
 /* a pack's own page, over the launcher */
+.pcard { position: relative; width: min(560px, 92vw); max-height: 86vh; overflow: auto; border: 1px solid var(--line); border-radius: 28px; background: var(--ink); padding: 28px; }
+.pcard h3 { margin: 0 0 6px; font-size: 22px; font-weight: 400; letter-spacing: -0.4px; }
+.pcard > p { margin: 0 0 18px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.problem { border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; margin-bottom: 10px; }
+.problem strong { display: block; font-weight: 400; font-size: 15px; }
+.problem small { display: block; color: var(--muted); font-size: 12.5px; margin: 4px 0 12px; line-height: 1.45; }
+.problem .fixes { display: flex; gap: 8px; flex-wrap: wrap; }
 .dcard { position: relative; display: flex; flex-direction: column; width: min(860px, 92vw); height: min(640px, 88vh); border: 1px solid var(--line); border-radius: 28px; background: var(--ink); overflow: hidden; }
 .dclose { position: absolute; top: 18px; right: 18px; z-index: 1; font-size: 14px; }
 .dhead { display: flex; align-items: center; gap: 18px; padding: 26px 76px 18px 28px; border-bottom: 1px solid var(--line); }
@@ -617,6 +624,15 @@ talaz
 </div>
 <div class="list gap"><div class="row"><div>Quick tour<small>A short walk through the launcher</small></div><button class="btn" id="tour-again">Start</button></div></div>
 <p class="fine">Talaz 0.1.0 by Danuvia. Not affiliated with Mojang or Microsoft.</p>
+</div>
+</section>
+
+<section id="problems" class="overlay" hidden aria-label="Mods that can't start">
+<div class="pcard">
+<button class="back dclose" id="p-close" aria-label="Close"><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button>
+<h3>Some mods can't start</h3>
+<p>Minecraft won't start until each of these has what it needs. Possible fixes are under each one.</p>
+<div id="p-list"></div>
 </div>
 </section>
 
@@ -1541,8 +1557,48 @@ listen('game', ({ payload }) => {
 $('log-find').oninput = logRedraw;
 $('log-copy').onclick = () => navigator.clipboard.writeText(logLines.filter(logMatch).map((e) => (e.n > 1 ? `${e.text} ×${e.n}` : e.text)).join('\n')).then(() => say('Log copied'), (err) => say(String(err)));
 
+// Like Fabric's missing dependency screen: what each mod needs and the ways to fix it.
+// Fixing one checks again, and the game starts once nothing is left
+async function showProblems(list) {
+  const box = $('p-list');
+  box.innerHTML = '';
+  for (const p of list) {
+    const need = p.needs_name || p.needs;
+    const row = document.createElement('div');
+    row.className = 'problem';
+    row.innerHTML = `<strong></strong><small></small><div class="fixes"></div>`;
+    row.querySelector('strong').textContent = `${p.name} needs ${need}`;
+    row.querySelector('small').textContent = p.missing
+      ? `${need} isn't installed. Add its .lua file to the scripts folder, or turn ${p.name} off.`
+      : `${need} is installed but turned off. Turn it on, or turn ${p.name} off.`;
+    const fixes = row.querySelector('.fixes');
+    const fix = (label, solid, act) => {
+      const b = document.createElement('button');
+      b.className = solid ? 'btn solid' : 'btn';
+      b.textContent = label;
+      b.onclick = async () => {
+        try { await act(); } catch (err) { return say(String(err)); }
+        await refresh();
+        const left = await invoke('mod_problems');
+        if (left.length) return showProblems(left);
+        $('problems').hidden = true;
+        play();
+      };
+      fixes.append(b);
+    };
+    if (p.missing) fix('Open the scripts folder', true, () => invoke('open_scripts_folder'));
+    else fix(`Turn on ${need}`, true, () => invoke('set_mod', { id: p.needs, on: true }));
+    fix(`Turn off ${p.name}`, false, () => invoke('set_mod', { id: p.id, on: false }));
+    box.append(row);
+  }
+  $('problems').hidden = false;
+}
+$('p-close').onclick = () => ($('problems').hidden = true);
+
 async function play() {
   if (state.running) return invoke('stop_game').catch((err) => say(String(err)));
+  const problems = await invoke('mod_problems').catch(() => []);
+  if (problems.length) return showProblems(problems);
   const inst = current(), version = versionOf(inst);
   if (!version && state.windows) return setup(3, ($('setup').hidden = false));
   if (!version) return show('versions');

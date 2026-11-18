@@ -303,28 +303,86 @@ fn state() -> State {
         windows: cfg!(windows),
         // ponytail: the game hooks are written for 1.21.114.1 on arm64 only; add versions and x86_64 here as they get their own
         full_mods: if cfg!(all(target_os = "macos", target_arch = "aarch64")) { vec!["1.21.114.1"] } else { vec![] },
-        mods: {
-            let user = user_scripts();
-            let mut list: Vec<Mod> = mods_def()
-                .iter()
-                .filter(|m| !user.iter().any(|(_, h)| h.0 == m.id))
-                .map(|m| Mod {
-                    id: m.id.into(),
-                    name: m.name.into(),
-                    note: m.note.into(),
-                    on: ini_get(&settings, &format!("{}.enabled", m.id)).map_or(m.on, |v| v != 0.0),
-                    lua: m.lua,
-                    settings: m.settings,
-                    user: false,
-                })
-                .collect();
-            list.extend(user.into_iter().map(|(_, (id, name, note, on, has))| Mod {
-                on: ini_get(&settings, &format!("{id}.enabled")).map_or(on, |v| v != 0.0),
-                id, name, note, lua: true, settings: has, user: true,
-            }));
-            list
-        },
+        mods: all_mods(&settings),
     }
+}
+
+/// Every mod the launcher knows, built in and added, each on or off as the profile says
+fn all_mods(settings: &str) -> Vec<Mod> {
+    let user = user_scripts();
+    let mut list: Vec<Mod> = mods_def()
+        .iter()
+        .filter(|m| !user.iter().any(|(_, h)| h.0 == m.id))
+        .map(|m| Mod {
+            id: m.id.into(),
+            name: m.name.into(),
+            note: m.note.into(),
+            on: ini_get(settings, &format!("{}.enabled", m.id)).map_or(m.on, |v| v != 0.0),
+            lua: m.lua,
+            settings: m.settings,
+            user: false,
+        })
+        .collect();
+    list.extend(user.into_iter().map(|(_, (id, name, note, on, has))| Mod {
+        on: ini_get(settings, &format!("{id}.enabled")).map_or(on, |v| v != 0.0),
+        id, name, note, lua: true, settings: has, user: true,
+    }));
+    list
+}
+
+/// The mods a mod can't run without, from its "--@ depends a b" lines
+fn depends_in(header: &str) -> Vec<String> {
+    header.lines().filter_map(|l| l.strip_prefix("--@ depends ")).flat_map(|rest| rest.split_whitespace().map(str::to_string)).collect()
+}
+
+/// What each mod depends on: the built-in ones from their gathered headers, the added ones from their files
+fn dependencies() -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for block in SCRIPTS.split("--@@ ") {
+        if let Some(id) = block.lines().find_map(|l| l.strip_prefix("--@ id ")) {
+            out.push((id.trim().to_string(), depends_in(block)));
+        }
+    }
+    for (file, header) in user_scripts() {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        out.retain(|(id, _)| *id != header.0);
+        out.push((header.0.clone(), depends_in(&text)));
+    }
+    out
+}
+
+/// A mod that's on but can't run, what it needs, and whether that is missing or only off
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct Problem {
+    id: String,
+    name: String,
+    needs: String,
+    needs_name: Option<String>,
+    missing: bool,
+}
+
+fn problems_in(mods: &[Mod], deps: &[(String, Vec<String>)]) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for m in mods.iter().filter(|m| m.on) {
+        for need in deps.iter().filter(|(id, _)| *id == m.id).flat_map(|(_, d)| d) {
+            let found = mods.iter().find(|o| o.id == *need);
+            if found.is_some_and(|o| o.on) {
+                continue;
+            }
+            out.push(Problem { id: m.id.clone(), name: m.name.clone(), needs: need.clone(), needs_name: found.map(|o| o.name.clone()), missing: found.is_none() });
+        }
+    }
+    out
+}
+
+/// What stops the game from starting with these mods, like Fabric's missing dependency screen
+#[tauri::command]
+fn mod_problems() -> Vec<Problem> {
+    if instances::selected().vanilla {
+        return Vec::new();
+    }
+    let settings = profile_file().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    problems_in(&all_mods(&settings), &dependencies())
 }
 
 /// Turns a mod on or off for the next start of the game
@@ -742,6 +800,10 @@ fn open_game_folder() -> Result<(), String> {
 
 #[tauri::command(async)]
 fn play(app: tauri::AppHandle, version: String, width: u32, height: u32) -> Result<(), String> {
+    // the page shows these first; a game started anyway would fail its mods
+    if let Some(p) = mod_problems().first() {
+        return Err(format!("{} needs {}, which is {}", p.name, p.needs_name.as_deref().unwrap_or(&p.needs), if p.missing { "not installed" } else { "off" }));
+    }
     #[cfg(windows)]
     return win::play(app, place_mod()?).map(|_| drop((version, width, height)));
     #[allow(unreachable_code)]
@@ -880,7 +942,7 @@ fn main() {
             update(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![state, play, set_mod, add_mod_file, remove_mod_file, open_scripts_folder, remove, notes, warning, faster_graphics, open_game_folder, open_store, pick_folder, finish_setup, play::available, play::sign_in, play::sign_out, play::install, packs::packs, packs::set_pack, packs::import_pack, packs::remove_pack, curseforge::browse, curseforge::install_pack, curseforge::open_page, curseforge::pack_details, instances::instances, instances::select_instance, instances::create_instance, instances::update_instance, instances::delete_instance, instances::worlds, instances::delete_world, instances::open_world, instances::logs, instances::read_log, instances::delete_log, instances::upload_log, instances::open_log, instances::open_logs_folder, stop_game])
+        .invoke_handler(tauri::generate_handler![state, play, mod_problems, set_mod, add_mod_file, remove_mod_file, open_scripts_folder, remove, notes, warning, faster_graphics, open_game_folder, open_store, pick_folder, finish_setup, play::available, play::sign_in, play::sign_out, play::install, packs::packs, packs::set_pack, packs::import_pack, packs::remove_pack, curseforge::browse, curseforge::install_pack, curseforge::open_page, curseforge::pack_details, instances::instances, instances::select_instance, instances::create_instance, instances::update_instance, instances::delete_instance, instances::worlds, instances::delete_world, instances::open_world, instances::logs, instances::read_log, instances::delete_log, instances::upload_log, instances::open_log, instances::open_logs_folder, stop_game])
         .run(tauri::generate_context!())
         .expect("failed to start Talaz");
 }
@@ -938,6 +1000,13 @@ mod tests {
         let h = super::script_header("--@ id dps\n--@ name DPS\n--@ note Damage per second\n--@ switch dps.big|Big|0\nlocal x = 1\n").unwrap();
         assert_eq!(h, ("dps".into(), "DPS".into(), "Damage per second".into(), false, true));
         assert!(super::script_header("print('no header')").is_none());
+        // a mod that's on needs its dependency on too, and installed at all
+        let m = |id: &str, on: bool| super::Mod { id: id.into(), name: id.to_uppercase(), note: String::new(), on, lua: true, settings: false, user: false };
+        let deps = vec![("a".to_string(), super::depends_in("--@ id a\n--@ depends b c\n"))];
+        let found = super::problems_in(&[m("a", true), m("b", false)], &deps);
+        assert_eq!(found.len(), 2);
+        assert!(!found[0].missing && found[0].needs_name.as_deref() == Some("B") && found[1].missing && found[1].needs == "c");
+        assert!(super::problems_in(&[m("a", false)], &deps).is_empty());
     }
 
     #[test]
