@@ -941,6 +941,7 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway:
     // the name comes from the page, so only take one that is installed
     let (_, game) = installed().into_iter().find(|(name, _)| *name == version).ok_or("That version is not installed")?;
     runtime::ensure(&app)?;
+    runtime::brand(&game, &version);
     // ponytail: a vanilla instance only skips the mod on Mac and Linux; Windows still injects it
     let vanilla = instances::selected().vanilla;
     let mods = place_mod()?;

@@ -92,6 +92,57 @@ pub fn download(app: &AppHandle, text: &str, mut from: impl Read, to: &Path, don
     }
 }
 
+/// The game's own grass block from the version's vanilla pack, shaped like a Mac icon
+const ICON_JS: &str = r#"ObjC.import("Cocoa");
+function run(argv) {
+  var img = $.NSImage.alloc.initWithContentsOfFile(argv[0]), size = 1024;
+  var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, size, size, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0);
+  $.NSGraphicsContext.saveGraphicsState;
+  var ctx = $.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep);
+  ctx.imageInterpolation = 1;
+  $.NSGraphicsContext.setCurrentContext(ctx);
+  $.NSBezierPath.bezierPathWithRoundedRectXRadiusYRadius($.NSMakeRect(100, 100, 824, 824), 185, 185).addClip;
+  img.drawInRectFromRectOperationFraction($.NSMakeRect(100, 100, 824, 824), $.NSZeroRect, 2, 1);
+  $.NSGraphicsContext.restoreGraphicsState;
+  rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $()).writeToFileAtomically(argv[1], true);
+}"#;
+
+/// Before each start on a Mac: the Dock and menu bar say Minecraft and its version, with the
+/// game's own icon taken from the player's installed copy. Nothing is worth failing a start over
+pub fn brand(game: &Path, version: &str) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(bundle) = bundle() else { return };
+    let plist = bundle.join("Contents/Info.plist");
+    let name = format!("Minecraft {version}");
+    for key in ["CFBundleName", "CFBundleGetInfoString"] {
+        let _ = run("/usr/bin/plutil", &["-replace".as_ref(), key.as_ref(), "-string".as_ref(), name.as_ref(), plist.as_os_str()]);
+    }
+    let Some(dir) = bundle.parent() else { return };
+    let pack = game.join("assets/assets/resource_packs/vanilla/pack_icon.png");
+    let icns = dir.join(format!("icon-{version}.icns"));
+    if !icns.exists() && pack.exists() {
+        let (js, png, set) = (dir.join("icon.js"), dir.join("icon.png"), dir.join("game.iconset"));
+        let _ = std::fs::write(&js, ICON_JS);
+        let _ = run("/usr/bin/osascript", &["-l".as_ref(), "JavaScript".as_ref(), js.as_os_str(), pack.as_os_str(), png.as_os_str()]);
+        let _ = std::fs::create_dir_all(&set);
+        for size in [16, 32, 128, 256, 512] {
+            for (scale, file) in [(1, format!("icon_{size}x{size}.png")), (2, format!("icon_{size}x{size}@2x.png"))] {
+                let px = (size * scale).to_string();
+                let _ = run("/usr/bin/sips", &["-z".as_ref(), px.as_ref(), px.as_ref(), png.as_os_str(), "--out".as_ref(), set.join(file).as_os_str()]);
+            }
+        }
+        let _ = run("/usr/bin/iconutil", &["-c".as_ref(), "icns".as_ref(), set.as_os_str(), "-o".as_ref(), icns.as_os_str()]);
+        let _ = std::fs::remove_dir_all(&set);
+        let _ = std::fs::remove_file(&png);
+        let _ = std::fs::remove_file(&js);
+    }
+    if icns.exists() {
+        let _ = std::fs::copy(&icns, bundle.join("Contents/Resources/minecraft.icns"));
+    }
+}
+
 /// Makes sure the runtime is there, downloading it on first use
 pub fn ensure(app: &AppHandle) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
