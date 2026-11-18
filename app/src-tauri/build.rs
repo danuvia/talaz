@@ -25,5 +25,15 @@ fn main() {
         }
     }
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("scripts.txt"), headers).unwrap();
+    // the built-in Lua mods' whole files, which the launcher writes into each instance's mods folder
+    let mut list = String::from("&[\n");
+    let mut files: Vec<_> = std::fs::read_dir(scripts).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "lua")).collect();
+    files.sort();
+    for file in files {
+        let full = std::fs::canonicalize(&file).unwrap();
+        list.push_str(&format!("    ({:?}, include_str!({:?})),\n", file.file_name().unwrap().to_string_lossy(), full.display().to_string()));
+    }
+    list.push(']');
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("builtins.rs"), list).unwrap();
     tauri_build::build()
 }

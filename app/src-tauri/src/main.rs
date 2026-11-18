@@ -128,6 +128,60 @@ fn installed() -> Vec<(String, PathBuf)> {
 const MODS_DEF: &str = include_str!("../../../mod/src/mods.def");
 /// The Lua mods' header lines, gathered by build.rs from mod/scripts
 const SCRIPTS: &str = include_str!(concat!(env!("OUT_DIR"), "/scripts.txt"));
+/// The built-in Lua mods, (file name, text). They live as files in each instance's mods folder,
+/// off ones as .lua.off, so turning one off works the same as for an added mod
+const BUILTINS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/builtins.rs"));
+
+/// The "--@ id" and "--@ part" of a built-in file
+fn builtin_ids(text: &str) -> (String, Option<String>) {
+    let get = |w: &str| text.lines().find_map(|l| l.strip_prefix(w)).map(|v| v.trim().to_string());
+    (get("--@ id ").unwrap_or_default(), get("--@ part "))
+}
+
+/// Writes the built-in mods into the folder: an existing one is brought up to date and keeps
+/// being on or off; a new one starts as its header or the old profile says. One the player
+/// deleted stays deleted, remembered in .builtins
+// ponytail: a built-in file the player edited is written over on the next update; copy it under another name to keep changes
+fn place_builtins(dir: &std::path::Path) {
+    let seen_file = dir.join(".builtins");
+    let seen = std::fs::read_to_string(&seen_file).unwrap_or_default();
+    let settings = profile_file().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    for (name, text) in BUILTINS {
+        let (on_file, off_file) = (dir.join(name), dir.join(format!("{name}.off")));
+        let target = if off_file.exists() {
+            off_file
+        } else if on_file.exists() {
+            on_file
+        } else if seen.lines().any(|l| l == *name) {
+            continue;
+        } else {
+            let (id, part) = builtin_ids(text);
+            let header_on = text.lines().any(|l| l.trim() == "--@ on 1");
+            let key = format!("{}.enabled", part.as_deref().unwrap_or(&id));
+            let on = ini_get(&settings, &key).map_or(part.is_some() || header_on, |v| v != 0.0);
+            if on { on_file } else { off_file }
+        };
+        if std::fs::read_to_string(&target).ok().as_deref() != Some(*text) {
+            let _ = std::fs::write(&target, text);
+        }
+    }
+    let names: String = BUILTINS.iter().map(|(n, _)| format!("{n}\n")).collect();
+    if seen != names {
+        let _ = std::fs::write(seen_file, names);
+    }
+}
+
+fn is_builtin_file(file: &std::path::Path) -> bool {
+    let name = file.file_name().map(|n| n.to_string_lossy().trim_end_matches(".off").to_string()).unwrap_or_default();
+    BUILTINS.iter().any(|(n, _)| *n == name)
+}
+
+/// The built-in files that make up a mod: its own, or every part of a bundle
+fn builtin_files(id: &str) -> Vec<PathBuf> {
+    let Some(dir) = scripts_dir() else { return Vec::new() };
+    BUILTINS.iter().filter(|(_, text)| { let (i, part) = builtin_ids(text); i == id || part.as_deref() == Some(id) })
+        .flat_map(|(name, _)| [dir.join(name), dir.join(format!("{name}.off"))]).filter(|p| p.exists()).collect()
+}
 
 struct DefMod {
     id: &'static str,
@@ -256,6 +310,8 @@ fn scripts_dir() -> Option<PathBuf> {
             }
         }
     }
+    let _ = std::fs::create_dir_all(&dir);
+    place_builtins(&dir);
     Some(dir)
 }
 
@@ -286,6 +342,7 @@ fn user_scripts() -> Vec<(PathBuf, (String, String, String, bool, bool))> {
     let Some(dir) = scripts_dir() else { return Vec::new() };
     let mut out: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.to_string_lossy().ends_with(".lua") || p.to_string_lossy().ends_with(".lua.off"))
+        .filter(|p| !is_builtin_file(p))
         .filter_map(|p| Some((p.clone(), script_header(&std::fs::read_to_string(&p).ok()?)?)))
         .collect();
     out.sort();
@@ -335,7 +392,8 @@ fn all_mods(settings: &str) -> Vec<Mod> {
             id: m.id.into(),
             name: m.name.into(),
             note: m.note.into(),
-            on: ini_get(settings, &format!("{}.enabled", m.id)).map_or(m.on, |v| v != 0.0),
+            // a built-in Lua mod is on when its file (or a bundle part's) isn't .lua.off
+            on: if m.lua { builtin_files(m.id).iter().any(|f| !is_off(f)) } else { ini_get(settings, &format!("{}.enabled", m.id)).map_or(m.on, |v| v != 0.0) },
             lua: m.lua,
             settings: m.settings,
             user: false,
@@ -424,10 +482,24 @@ fn set_mod(id: String, on: bool) -> Result<(), String> {
             (false, false) => format!("{name}.off"),
             _ => return Ok(()),
         };
-        return std::fs::rename(&file, to).map_err(|e| e.to_string());
+        std::fs::rename(&file, to).map_err(|e| e.to_string())?;
+        return save(&format!("{id}.enabled"), on as u8 as f32);
     }
-    if !mods_def().iter().any(|m| m.id == id) {
+    let Some(def) = mods_def().iter().find(|m| m.id == id) else {
         return Err("No such mod".into());
+    };
+    if def.lua {
+        for file in builtin_files(&id) {
+            let name = file.to_string_lossy().to_string();
+            let to = match (on, is_off(&file)) {
+                (true, true) => name.trim_end_matches(".off").to_string(),
+                (false, false) => format!("{name}.off"),
+                _ => continue,
+            };
+            std::fs::rename(&file, to).map_err(|e| e.to_string())?;
+        }
+        // the in-game switch starts the same way, so a mod turned on here isn't quiet in the game
+        return save(&format!("{id}.enabled"), on as u8 as f32);
     }
     save(&format!("{id}.enabled"), on as u8 as f32)
 }
@@ -866,10 +938,6 @@ fn play(app: tauri::AppHandle, version: String, width: u32, height: u32, anyway:
     cmd.env("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-blink-features=WebAuth");
     if let Some(dir) = &scripts {
         cmd.env("TALAZ_MODS", dir);
-    }
-    // the player already chose to start with mods missing something, so the game doesn't ask again
-    if anyway {
-        cmd.env("TALAZ_IGNORE_DEPS", "1");
     }
     // on Linux the graphics driver holds vsync on whatever the game asks, so when the game's
     // own setting has it off the drivers are told too: Mesa's and NVIDIA's switches
