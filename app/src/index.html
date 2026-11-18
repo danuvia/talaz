@@ -271,6 +271,20 @@ h1 { font-size: 84px; line-height: 1; letter-spacing: -4px; margin: 10px 0 30px 
 .problem strong { display: block; font-weight: 400; font-size: 15px; }
 .problem small { display: block; color: var(--muted); font-size: 12.5px; margin: 4px 0 12px; line-height: 1.45; }
 .problem .fixes { display: flex; gap: 8px; flex-wrap: wrap; }
+.lpick { position: relative; }
+.lpick-btn { display: flex; align-items: center; gap: 10px; min-width: 240px; justify-content: space-between; }
+.lpick-btn .ic { width: 16px; height: 16px; opacity: .7; }
+.lpop { position: absolute; z-index: 30; top: calc(100% + 8px); left: 0; width: 340px; padding: 8px; border: 1px solid var(--line); border-radius: 18px; background: var(--ink); box-shadow: 0 18px 40px rgba(0,0,0,.45); }
+.ltabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+.ltabs button { border: 0; border-radius: 9px; padding: 8px; background: none; color: var(--muted); font: inherit; font-size: 13.5px; cursor: pointer; }
+.ltabs button.on { background: rgba(255,255,255,.07); color: var(--text, #fff); }
+#lf-pfind { width: 100%; box-sizing: border-box; margin-bottom: 6px; }
+.llist { max-height: 320px; overflow: auto; }
+.llist button { display: block; width: 100%; text-align: left; border: 0; border-radius: 10px; padding: 9px 12px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.llist button:hover, .llist button.on { background: rgba(255,255,255,.06); }
+.llist button strong { display: block; font-weight: 400; font-size: 14.5px; }
+.llist button small { color: var(--muted); font-size: 12px; }
+.llist .empty { padding: 14px 12px; color: var(--muted); font-size: 13px; }
 #crash .pcard { width: min(680px, 92vw); }
 #c-mods h4 { margin: 0 0 10px; color: #e5735f; font-weight: 400; font-size: 14px; }
 #c-mods .row { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
@@ -572,7 +586,7 @@ talaz
 </div>
 
 <div class="panel" id="tab-logs">
-<div class="logbar stick"><select id="lf-file" aria-label="Log"></select><button class="btn" id="lf-open">Open log</button><span class="muted" id="lf-size"></span><span class="grow"></span><button class="btn" id="lf-folder" title="Open the logs folder" aria-label="Open the logs folder"></button><button class="btn" id="lf-refresh">Refresh</button><button class="btn danger" id="lf-delete">Delete log</button></div>
+<div class="logbar stick"><div class="lpick"><button class="btn lpick-btn" id="lf-file" aria-haspopup="listbox" aria-expanded="false"><span></span><svg class="ic" viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></button><div class="lpop" id="lf-pop" hidden><div class="ltabs"><button class="on" data-tab="logs">Logs</button><button data-tab="crash">Crash reports</button></div><input id="lf-pfind" type="search" placeholder="Search logs..." aria-label="Search logs"><div class="llist" id="lf-plist" role="listbox"></div></div></div><button class="btn" id="lf-open">Open log</button><span class="muted" id="lf-size"></span><span class="grow"></span><button class="btn" id="lf-folder" title="Open the logs folder" aria-label="Open the logs folder"></button><button class="btn" id="lf-refresh">Refresh</button><button class="btn danger" id="lf-delete">Delete log</button></div>
 <div class="logbar"><input id="lf-find" type="search" placeholder="Search this log" aria-label="Search this log"><div class="seg" id="lf-level"><button class="on" data-level="all">All</button><button data-level="error">Errors</button><button data-level="warn">Warnings</button><button data-level="info">Info</button><button data-level="talaz">Talaz</button></div><button class="btn" id="lf-copy">Copy</button><button class="btn" id="lf-upload">Upload to mclo.gs</button></div>
 <pre id="lf-lines" class="loglines numbered" tabindex="0"></pre>
 </div>
@@ -1189,16 +1203,36 @@ let logFile = null, logText = '', logFiles = [], appVersion = '';
 window.__TAURI__.app?.getVersion?.().then((v) => (appVersion = v), () => {});
 const logName = (f) => f.name === 'latest.log' ? (state.running ? 'Running game' : 'Last game') : new Date(f.modified * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const isCrash = (f) => f.name.startsWith('crash-');
-// the picker splits the files into the games' logs and the crash reports the launcher wrote
-function logGroups() {
-  const group = (label, list) => { const g = document.createElement('optgroup'); g.label = label; g.append(...list.map((f) => new Option(logName(f), f.name, false, f.name === logFile))); return g; };
-  const games = logFiles.filter((f) => !isCrash(f)), crashes = logFiles.filter(isCrash);
-  return [games.length && group('Game logs', games), crashes.length && group('Crash reports', crashes)].filter(Boolean);
+// the picker, after OneClient's: the games' logs and the crash reports on two tabs, searchable,
+// each with what it is and its size
+let logTab = 'logs';
+function drawPicker() {
+  const f = logFiles.find((x) => x.name === logFile);
+  $('lf-file').firstChild.textContent = f ? (isCrash(f) ? `Crash · ${logName(f)}` : logName(f)) : 'No logs yet';
+  for (const b of $('lf-pop').querySelectorAll('.ltabs button')) b.classList.toggle('on', b.dataset.tab === logTab);
+  const find = $('lf-pfind').value.toLowerCase();
+  const list = logFiles.filter((x) => (logTab === 'crash') === isCrash(x)).filter((x) => !find || logName(x).toLowerCase().includes(find) || x.name.toLowerCase().includes(find));
+  $('lf-plist').replaceChildren(...(list.length ? list.map((x) => {
+    const b = el('button', { className: x.name === logFile ? 'on' : '', role: 'option' }, el('strong', {}, logName(x)), el('small', {}, `${isCrash(x) ? 'Crash report' : x.name === 'latest.log' ? 'Minecraft' : 'Minecraft · older game'} · ${bytes(x.size)}`));
+    b.onclick = () => { logFile = x.name; togglePicker(false); drawLogs(); };
+    return b;
+  }) : [el('div', { className: 'empty' }, logTab === 'crash' ? 'No crashes. Nice.' : 'Nothing matches.')]));
 }
+function togglePicker(open) {
+  $('lf-pop').hidden = !open;
+  $('lf-file').setAttribute('aria-expanded', String(open));
+  if (open) { logTab = logFiles.find((x) => x.name === logFile && isCrash(x)) ? 'crash' : 'logs'; drawPicker(); $('lf-pfind').focus(); }
+}
+$('lf-file').onclick = (e) => { e.stopPropagation(); togglePicker($('lf-pop').hidden); };
+$('lf-pop').onclick = (e) => e.stopPropagation();
+document.addEventListener('click', () => !$('lf-pop').hidden && togglePicker(false));
+document.addEventListener('keydown', (e) => e.key === 'Escape' && !$('lf-pop').hidden && togglePicker(false));
+for (const b of $('lf-pop').querySelectorAll('.ltabs button')) b.onclick = () => { logTab = b.dataset.tab; drawPicker(); };
+$('lf-pfind').oninput = drawPicker;
 async function drawLogs() {
   logFiles = await invoke('logs').catch(() => []);
   if (!logFiles.some((f) => f.name === logFile)) logFile = logFiles[0]?.name ?? null;
-  $('lf-file').replaceChildren(...logGroups());
+  drawPicker();
   $('lf-file').disabled = !logFiles.length;
   for (const b of ['lf-open', 'lf-delete', 'lf-copy', 'lf-upload']) $(b).disabled = !logFile;
   const f = logFiles.find((x) => x.name === logFile);
@@ -1230,7 +1264,6 @@ function drawLogText() {
     el('div', { className: [kind, talaz ? 'talaz' : ''].join(' ') }, el('span', { className: 'n' }, String(i + 1)), text)));
   if (!rows.length) $('lf-lines').append(el('div', { className: 'muted' }, el('span', { className: 'n' }, ''), 'Nothing matches.'));
 }
-$('lf-file').onchange = () => { logFile = $('lf-file').value; drawLogs(); };
 $('lf-find').oninput = drawLogText;
 for (const b of $('lf-level').children) b.onclick = () => { for (const x of $('lf-level').children) x.classList.toggle('on', x === b); drawLogText(); };
 $('lf-folder').replaceChildren(icon('folder'));
