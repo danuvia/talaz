@@ -98,8 +98,8 @@ fn version_key(version: &str) -> Vec<u32> {
 #[tauri::command]
 fn warning(version: String) -> Option<&'static str> {
     let key = version_key(&version);
-    if cfg!(target_os = "macos") && key >= vec![1, 26] {
-        return Some("Minecraft 1.26 does not start on a Mac yet. Pick 1.21.114.1 instead.");
+    if !cfg!(windows) && key >= vec![1, 26] {
+        return Some("Minecraft 1.26 and newer need Google Play protection that only runs on Android, so they can't start here yet. Pick a 1.21 version instead.");
     }
     (key > version_key("1.21.114.1")).then_some("This version is not tested with Talaz. It may not start, and mods may not work.")
 }

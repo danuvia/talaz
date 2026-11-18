@@ -801,6 +801,11 @@ function icon(name) {
 const installedNames = () => state.versions.map(([name]) => name);
 // every mod works on these versions; elsewhere the ones hooked into the game stay off
 const fullMods = (version) => (state.full_mods ?? []).includes(version);
+// the Android game from 1.26 on doesn't start outside Android yet (its PlayFab library needs Play's integrity
+// protection), so those versions can't be downloaded or picked on a Mac or Linux
+const unsupported = (version) => { const [a, b] = String(version).split('.').map(Number); return !state.windows && (a > 1 || (a === 1 && b >= 26)); };
+const NOT_YET = 'Minecraft 1.26 and newer need Google Play protection that only runs on Android, so they can\'t start here yet';
+const notYetTag = (version) => unsupported(version) ? [el('span', { className: 'tag plain', title: NOT_YET }, 'Not supported yet')] : [];
 const modsTag = (version) => state.windows ? [] : [el('span', { className: 'tag' + (fullMods(version) ? '' : ' plain'), title: fullMods(version) ? 'Every mod works on this version' : 'Food, the Mouse Tweaks wheel and Night Vision need another version. The HUDs, Zoom, Motion Blur and the rest work' }, fullMods(version) ? 'Full mods' : 'Basic mods')];
 
 // pages: the instance page belongs under Instances in the bar
@@ -1056,16 +1061,16 @@ function drawVersions() {
     const remove = el('button', { className: 'btn', textContent: 'Delete', disabled: busy });
     remove.onclick = sure(remove, 'Delete it?', () => run(`Minecraft ${name} was deleted`, () => invoke('remove', { version: name })));
     const using = insts.list.filter((i) => i.version === name).map((i) => i.name);
-    return el('div', { className: 'row' }, el('div', {}, name, el('small', {}, (own ? 'Downloaded by Talaz' : 'From Minecraft Bedrock Launcher') + (using.length ? ` · Used by ${using.join(', ')}` : '')), ...note(name)), ...modsTag(name), ...(own ? [remove] : []));
+    return el('div', { className: 'row' }, el('div', {}, name, el('small', {}, (own ? 'Downloaded by Talaz' : 'From Minecraft Bedrock Launcher') + (using.length ? ` · Used by ${using.join(', ')}` : '')), ...note(name)), ...(unsupported(name) ? notYetTag(name) : modsTag(name)), ...(own ? [remove] : []));
   }));
   if (!names.length) $('installed').replaceChildren(el('div', { className: 'row muted' }, 'Nothing here yet'));
   if (available) {
     // the newest few, and always the one known to run well
     const list = available.list.filter(([, name], i) => (i < 12 || name === available.recommended) && !names.includes(name));
     $('downloads').replaceChildren(...list.map(([code, name]) => {
-      const get = el('button', { className: 'btn', textContent: 'Download', disabled: busy });
+      const get = el('button', { className: 'btn', textContent: 'Download', disabled: busy || unsupported(name), title: unsupported(name) ? NOT_YET : '' });
       get.onclick = () => download(code, name);
-      return el('div', { className: 'row' }, el('div', {}, name, ...note(name)), ...(name === available.recommended ? [el('span', { className: 'tag' }, 'Recommended')] : []), ...modsTag(name), get);
+      return el('div', { className: 'row' }, el('div', {}, name, ...note(name)), ...(name === available.recommended ? [el('span', { className: 'tag' }, 'Recommended')] : []), ...(unsupported(name) ? notYetTag(name) : modsTag(name)), get);
     }));
   }
 }
@@ -1303,9 +1308,11 @@ function drawWizard() {
   for (const s of document.querySelectorAll('.wstep')) s.hidden = s.dataset.w !== W[wiz.step];
   for (const c of document.querySelectorAll('[data-type]')) c.classList.toggle('on', c.dataset.type === wiz.type);
   for (const c of document.querySelectorAll('[data-folder]')) { c.classList.toggle('on', c.dataset.folder === (wiz.type === 'vanilla' ? 'own' : wiz.folder)); c.disabled = wiz.type === 'vanilla' && c.dataset.folder === 'shared'; }
+  if (unsupported(wiz.version)) wiz.version = null;
   $('w-versions').replaceChildren(...installedNames().map((n) => {
-    const row = el('div', { className: 'row' + (n === wiz.version ? ' on' : '') }, el('div', {}, n, ...note(n)), ...(n === available?.recommended ? [el('span', { className: 'tag' }, 'Recommended')] : []), ...(wiz.type === 'vanilla' ? [] : modsTag(n)));
-    row.onclick = () => { wiz.version = n; drawWizard(); };
+    const off = unsupported(n);
+    const row = el('div', { className: 'row' + (n === wiz.version ? ' on' : '') + (off ? ' muted' : ''), title: off ? NOT_YET : '', ariaDisabled: String(off) }, el('div', {}, n, ...note(n), ...(off ? [el('small', {}, 'Not supported yet')] : [])), ...(n === available?.recommended ? [el('span', { className: 'tag' }, 'Recommended')] : []), ...(off ? notYetTag(n) : wiz.type === 'vanilla' ? [] : modsTag(n)));
+    row.onclick = () => { if (off) return; wiz.version = n; drawWizard(); };
     return row;
   }));
   if (!installedNames().length) $('w-versions').replaceChildren(el('div', { className: 'row muted' }, 'No versions yet. Download one on the Versions page first.'));
