@@ -18,7 +18,7 @@ jobs:
       - name: Check out the mods
         shell: bash
         run: |
-          git config --global url."https://x-access-token:${{ secrets.MODS_TOKEN }}@github.com/danuvia/talaz-mods".insteadOf https://github.com/danuvia/talaz-mods
+          git config --global url."https://x-access-token:${{ secrets.MODS_TOKEN }}@github.com/danuvia/talaz-loader".insteadOf https://github.com/danuvia/talaz-loader
           git submodule update --init --depth 1
 
       - uses: msys2/setup-msys2@v2
@@ -55,7 +55,7 @@ jobs:
 
       - name: Check out the mods
         run: |
-          git config --global url."https://x-access-token:${{ secrets.MODS_TOKEN }}@github.com/danuvia/talaz-mods".insteadOf https://github.com/danuvia/talaz-mods
+          git config --global url."https://x-access-token:${{ secrets.MODS_TOKEN }}@github.com/danuvia/talaz-loader".insteadOf https://github.com/danuvia/talaz-loader
           git submodule update --init --depth 1
 
       - uses: nttld/setup-ndk@v1
